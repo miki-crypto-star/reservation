@@ -1,0 +1,86 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function operatorSignedIn() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function isOwner(facilityId) {
+      return operatorSignedIn()
+        && get(/databases/$(database)/documents/facilities/$(facilityId)).data.ownerId
+           == request.auth.uid;
+    }
+
+    function isPublic(facilityId) {
+      return get(/databases/$(database)/documents/facilities/$(facilityId)).data.published
+             == true;
+    }
+
+    match /facilities/{facilityId} {
+      allow create: if operatorSignedIn()
+                    && request.resource.data.ownerId == request.auth.uid;
+
+      allow read: if resource.data.published == true
+                  || (operatorSignedIn()
+                  && resource.data.ownerId == request.auth.uid);
+
+      allow update: if operatorSignedIn()
+                    && resource.data.ownerId == request.auth.uid
+                    && request.resource.data.ownerId == resource.data.ownerId;
+
+      allow delete: if operatorSignedIn()
+                    && resource.data.ownerId == request.auth.uid;
+
+      match /bookings/{bookingId} {
+        allow read: if isOwner(facilityId);
+
+        allow create: if signedIn()
+                      && isPublic(facilityId)
+                      && request.resource.data.keys().hasOnly([
+                        'requesterUid', 'name', 'contact', 'checkIn', 'checkOut',
+                        'dates', 'guests', 'total', 'status', 'createdAt'
+                      ])
+                      && request.resource.data.requesterUid == request.auth.uid
+                      && request.resource.data.status == 'pending'
+                      && request.resource.data.name is string
+                      && request.resource.data.name.size() > 0
+                      && request.resource.data.name.size() <= 80
+                      && request.resource.data.contact is string
+                      && request.resource.data.contact.size() > 0
+                      && request.resource.data.contact.size() <= 120
+                      && request.resource.data.checkIn is string
+                      && request.resource.data.checkOut is string
+                      && request.resource.data.dates is list
+                      && request.resource.data.dates.size() > 0
+                      && request.resource.data.dates.size() <= 30
+                      && request.resource.data.guests is int
+                      && request.resource.data.guests > 0
+                      && request.resource.data.total is int
+                      && request.resource.data.total >= 0;
+
+        allow update, delete: if isOwner(facilityId);
+      }
+
+      match /calendar/{day} {
+        allow read: if isPublic(facilityId) || isOwner(facilityId);
+
+        allow create: if isOwner(facilityId)
+                      || (signedIn()
+                      && isPublic(facilityId)
+                      && request.resource.data.keys().hasOnly(['status', 'bookingId'])
+                      && request.resource.data.status == 'pending'
+                      && request.resource.data.bookingId is string
+                      && getAfter(/databases/$(database)/documents/facilities/$(facilityId)/bookings/$(request.resource.data.bookingId)).data.requesterUid == request.auth.uid
+                      && day in getAfter(/databases/$(database)/documents/facilities/$(facilityId)/bookings/$(request.resource.data.bookingId)).data.dates);
+
+        allow update, delete: if isOwner(facilityId);
+      }
+    }
+  }
+}
