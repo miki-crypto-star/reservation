@@ -37,6 +37,8 @@ GitHub PagesとFirebaseで動く、複数事業者・複数施設対応の予約
 
 このフォルダ内のファイルをGitHubリポジトリ直下へアップロードし、リポジトリの Settings → Pages から `main` ブランチの `/ (root)` を公開します。
 
+画面を更新しても古い表示が残る場合に備え、`index.html`では `app.js` と `styles.css` に更新番号を付けて最新版を読み込むようにしています。ファイル更新後はGitHub Pagesの反映を待ち、ブラウザを再読み込みしてください。
+
 ## 個人情報
 
 予約者の名前と連絡先は、対象施設の所有者としてログインした事業者だけが読み取れるFirestoreルールです。パスワードはFirebase Authenticationで管理され、Firestoreには保存しません。
