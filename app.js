@@ -262,6 +262,10 @@ async function createFacility() {
       discountFromNights: 3,
       discountMode: "percent",
       discountValue: 10,
+      saturdaySurcharge: 0,
+      sundaySurcharge: 0,
+      holidaySurcharge: 0,
+      specialDateSurcharges: [],
       published: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -291,6 +295,7 @@ async function changeOperatorPassword() {
 }
 
 function facilitySettingsForm(facility) {
+  const specialDates = Array.isArray(facility.specialDateSurcharges) ? facility.specialDateSurcharges : [];
   return `
     <div class="grid three">
       <div class="field full"><label for="facilityName">施設名</label><input id="facilityName" maxlength="80" value="${escapeHtml(facility.name)}"></div>
@@ -303,11 +308,44 @@ function facilitySettingsForm(facility) {
       <div class="field"><label for="discountMode">割引方法</label><select id="discountMode"><option value="percent" ${facility.discountMode === "percent" ? "selected" : ""}>合計から％割引</option><option value="amount" ${facility.discountMode === "amount" ? "selected" : ""}>合計から定額割引</option></select></div>
       <div class="field"><label for="discountValue">割引率（％）または割引額（円）</label><input id="discountValue" type="number" min="0" value="${facility.discountValue ?? 0}"></div>
     </div>
+    <h3 style="margin-top:24px">曜日・祝日の割増料金</h3>
+    <p class="muted small">宿泊する1泊ごとに加算します。0円で割増なしになります。</p>
+    <div class="grid three">
+      <div class="field"><label for="saturdaySurcharge">土曜日（1泊の割増額）</label><input id="saturdaySurcharge" type="number" min="0" value="${facility.saturdaySurcharge ?? 0}"></div>
+      <div class="field"><label for="sundaySurcharge">日曜日（1泊の割増額）</label><input id="sundaySurcharge" type="number" min="0" value="${facility.sundaySurcharge ?? 0}"></div>
+      <div class="field"><label for="holidaySurcharge">日本の祝日（1泊の割増額）</label><input id="holidaySurcharge" type="number" min="0" value="${facility.holidaySurcharge ?? 0}"></div>
+    </div>
+    <h3 style="margin-top:24px">特定日の割増料金</h3>
+    <p class="muted small">年末年始やイベント日を登録します。土日祝と重なった場合は、特定日の金額を優先します。</p>
+    <div id="specialDateRows">${specialDates.map(item => specialDateRow(item.date, item.amount)).join("")}</div>
+    <button class="btn secondary" type="button" id="addSpecialDate">特定日を追加</button>
     <div class="button-row">
       <label style="display:flex;align-items:center;gap:8px;margin:0"><input id="published" type="checkbox" style="width:auto" ${facility.published ? "checked" : ""}> お客さん用予約ページを公開する</label>
       <button class="btn" id="saveFacility">設定を保存</button>
     </div>
     <p id="settingsError" class="error"></p>`;
+}
+
+function specialDateRow(date = "", amount = 0) {
+  return `<div class="grid three special-date-row" style="margin-bottom:10px">
+    <div class="field"><label>日付</label><input class="special-date" type="date" value="${escapeHtml(date)}"></div>
+    <div class="field"><label>1泊の割増額</label><input class="special-amount" type="number" min="0" value="${Number(amount) || 0}"></div>
+    <div class="field" style="justify-content:flex-end"><button class="btn danger remove-special-date" type="button">削除</button></div>
+  </div>`;
+}
+
+function bindSpecialDateControls() {
+  const host = document.querySelector("#specialDateRows");
+  const bindRemoveButtons = () => {
+    host.querySelectorAll(".remove-special-date").forEach(button => {
+      button.onclick = () => button.closest(".special-date-row").remove();
+    });
+  };
+  document.querySelector("#addSpecialDate").onclick = () => {
+    host.insertAdjacentHTML("beforeend", specialDateRow());
+    bindRemoveButtons();
+  };
+  bindRemoveButtons();
 }
 
 async function renderFacilityManager(facilityId) {
@@ -361,6 +399,7 @@ async function renderFacilityManager(facilityId) {
     </section>`;
 
   document.querySelector("#saveFacility").onclick = () => saveFacilitySettings(facilityRef);
+  bindSpecialDateControls();
   document.querySelector("#copyUrl").onclick = async () => {
     await navigator.clipboard.writeText(publicUrl);
     showToast("予約ページのURLをコピーしました。");
@@ -394,6 +433,10 @@ async function saveFacilitySettings(facilityRef) {
   const errorBox = document.querySelector("#settingsError");
   errorBox.textContent = "";
   try {
+    const specialDateSurcharges = [...document.querySelectorAll(".special-date-row")].map(row => ({
+      date: row.querySelector(".special-date").value,
+      amount: Number(row.querySelector(".special-amount").value)
+    }));
     const settings = {
       name: value("facilityName"),
       basePrice: numberValue("basePrice"),
@@ -404,12 +447,22 @@ async function saveFacilitySettings(facilityRef) {
       discountFromNights: numberValue("discountFromNights"),
       discountMode: value("discountMode"),
       discountValue: numberValue("discountValue"),
+      saturdaySurcharge: numberValue("saturdaySurcharge"),
+      sundaySurcharge: numberValue("sundaySurcharge"),
+      holidaySurcharge: numberValue("holidaySurcharge"),
+      specialDateSurcharges,
       published: document.querySelector("#published").checked,
       updatedAt: serverTimestamp()
     };
     if (!settings.name) throw new Error("施設名を入力してください。");
-    for (const key of ["basePrice", "extraGuestPrice", "discountFromNights", "discountValue"]) {
+    for (const key of ["basePrice", "extraGuestPrice", "discountFromNights", "discountValue", "saturdaySurcharge", "sundaySurcharge", "holidaySurcharge"]) {
       if (!Number.isInteger(settings[key]) || settings[key] < 0) throw new Error("料金と割引の数値を確認してください。");
+    }
+    if (specialDateSurcharges.some(item => !/^\d{4}-\d{2}-\d{2}$/.test(item.date) || !Number.isInteger(item.amount) || item.amount < 0)) {
+      throw new Error("特定日の日付と割増額を確認してください。");
+    }
+    if (new Set(specialDateSurcharges.map(item => item.date)).size !== specialDateSurcharges.length) {
+      throw new Error("同じ特定日が重複しています。");
     }
     if (settings.includedGuests < 1 || settings.maxGuests < settings.includedGuests || settings.minNights < 1) {
       throw new Error("人数と最低宿泊日数を確認してください。");
@@ -528,21 +581,76 @@ async function updateBookingStatus(facilityId, bookingId, nextStatus) {
   showToast(nextStatus === "confirmed" ? "予約を確定しました。お客さんへ連絡してください。" : "予約を却下し、仮押さえを解除しました。");
 }
 
-function calculatePrice(facility, guests, nights) {
+function nthWeekdayOfMonth(year, month, weekday, nth) {
+  const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  return 1 + ((7 + weekday - firstWeekday) % 7) + (nth - 1) * 7;
+}
+
+function japaneseHolidaySet(year) {
+  const holidays = new Set();
+  const add = (month, day) => holidays.add(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+  add(1, 1);
+  add(1, nthWeekdayOfMonth(year, 1, 1, 2));
+  add(2, 11);
+  if (year >= 2020) add(2, 23);
+  add(3, Math.floor(20.8431 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4)));
+  add(4, 29);
+  add(5, 3);
+  add(5, 4);
+  add(5, 5);
+  add(7, nthWeekdayOfMonth(year, 7, 1, 3));
+  add(8, 11);
+  add(9, nthWeekdayOfMonth(year, 9, 1, 3));
+  add(9, Math.floor(23.2488 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4)));
+  add(10, nthWeekdayOfMonth(year, 10, 1, 2));
+  add(11, 3);
+  add(11, 23);
+
+  const ordered = [...holidays].sort();
+  for (let index = 0; index < ordered.length - 1; index += 1) {
+    const between = addDays(ordered[index], 1);
+    if (addDays(between, 1) === ordered[index + 1] && new Date(`${between}T00:00:00Z`).getUTCDay() !== 0) holidays.add(between);
+  }
+  for (const holiday of [...holidays].sort()) {
+    if (new Date(`${holiday}T00:00:00Z`).getUTCDay() !== 0) continue;
+    let substitute = addDays(holiday, 1);
+    while (holidays.has(substitute)) substitute = addDays(substitute, 1);
+    holidays.add(substitute);
+  }
+  return holidays;
+}
+
+function surchargeForDate(facility, dateString, holidayCache) {
+  const special = (Array.isArray(facility.specialDateSurcharges) ? facility.specialDateSurcharges : [])
+    .find(item => item.date === dateString);
+  if (special) return { amount: Number(special.amount) || 0, type: "特定日" };
+  const year = Number(dateString.slice(0, 4));
+  if (!holidayCache.has(year)) holidayCache.set(year, japaneseHolidaySet(year));
+  if (holidayCache.get(year).has(dateString)) return { amount: Number(facility.holidaySurcharge) || 0, type: "祝日" };
+  const weekday = new Date(`${dateString}T00:00:00Z`).getUTCDay();
+  if (weekday === 6) return { amount: Number(facility.saturdaySurcharge) || 0, type: "土曜" };
+  if (weekday === 0) return { amount: Number(facility.sundaySurcharge) || 0, type: "日曜" };
+  return { amount: 0, type: "" };
+}
+
+function calculatePrice(facility, guests, dates) {
   const extraGuests = Math.max(0, guests - Number(facility.includedGuests));
   const nightly = Number(facility.basePrice) + extraGuests * Number(facility.extraGuestPrice);
-  const subtotal = nightly * nights;
+  const holidayCache = new Map();
+  const surchargeDetails = dates.map(date => ({ date, ...surchargeForDate(facility, date, holidayCache) })).filter(item => item.amount > 0);
+  const surchargeTotal = surchargeDetails.reduce((sum, item) => sum + item.amount, 0);
+  const subtotal = nightly * dates.length + surchargeTotal;
   let discount = 0;
-  if (Number(facility.discountFromNights) > 0 && nights >= Number(facility.discountFromNights)) {
+  if (Number(facility.discountFromNights) > 0 && dates.length >= Number(facility.discountFromNights)) {
     discount = facility.discountMode === "amount"
       ? Math.min(subtotal, Number(facility.discountValue))
       : Math.round(subtotal * Number(facility.discountValue) / 100);
   }
-  return { nightly, subtotal, discount, total: subtotal - discount };
+  return { nightly, surchargeTotal, surchargeDetails, subtotal, discount, total: subtotal - discount };
 }
 
 async function renderPublicFacility(facilityId) {
-  headerActions.innerHTML = `<a class="btn ghost" href="./">管理者ログイン</a>`;
+  headerActions.innerHTML = "";
   const facilityRef = doc(db, "facilities", facilityId);
   const snapshot = await getDoc(facilityRef);
   if (!snapshot.exists() || snapshot.data().published !== true) {
@@ -606,9 +714,12 @@ async function renderPublicFacility(facilityId) {
       const dateSnaps = await Promise.all(dates.map(day => getDoc(doc(db, "facilities", facility.id, "calendar", day))));
       const unavailable = dateSnaps.find(item => item.exists());
       if (unavailable) throw new Error(`${unavailable.id}は予約できません。日程を変更してください。`);
-      const price = calculatePrice(facility, guests, dates.length);
+      const price = calculatePrice(facility, guests, dates);
       calculated = { checkIn, checkOut, guests, dates, ...price };
-      document.querySelector("#priceResult").innerHTML = `<span class="price-total">${yen(price.total)}</span><span>${dates.length}泊・${guests}名（1泊あたり${yen(price.nightly)}${price.discount ? `、連泊割引 −${yen(price.discount)}` : ""}）</span>`;
+      const priceNotes = [`基本料金 ${yen(price.nightly)}×${dates.length}泊`];
+      if (price.surchargeTotal) priceNotes.push(`割増料金 ＋${yen(price.surchargeTotal)}`);
+      if (price.discount) priceNotes.push(`連泊割引 −${yen(price.discount)}`);
+      document.querySelector("#priceResult").innerHTML = `<span class="price-total">${yen(price.total)}</span><span>${dates.length}泊・${guests}名（${priceNotes.join("、")}）</span>`;
       document.querySelector("#priceResult").classList.remove("hidden");
       document.querySelector("#requestForm").classList.remove("hidden");
     } catch (error) {
@@ -635,7 +746,7 @@ async function renderPublicFacility(facilityId) {
         const calendarSnaps = [];
         for (const ref of calendarRefs) calendarSnaps.push(await transaction.get(ref));
         if (calendarSnaps.some(item => item.exists())) throw new Error("ほかの予約が入りました。日程を選び直してください。");
-        const freshPrice = calculatePrice(freshFacilitySnap.data(), calculated.guests, calculated.dates.length);
+        const freshPrice = calculatePrice(freshFacilitySnap.data(), calculated.guests, calculated.dates);
         transaction.set(bookingRef, {
           requesterUid: auth.currentUser.uid,
           name,
