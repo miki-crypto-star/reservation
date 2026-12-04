@@ -17,10 +17,9 @@ service cloud.firestore {
     }
 
     function isOwner(facilityId) {
-      return isPlatformAdmin()
-        || (operatorSignedIn()
+      return operatorSignedIn()
         && get(/databases/$(database)/documents/facilities/$(facilityId)).data.ownerId
-           == request.auth.uid);
+           == request.auth.uid;
     }
 
     function isPublic(facilityId) {
@@ -37,10 +36,9 @@ service cloud.firestore {
                   || (operatorSignedIn()
                   && resource.data.ownerId == request.auth.uid);
 
-      allow update: if isPlatformAdmin()
-                    || (operatorSignedIn()
+      allow update: if operatorSignedIn()
                     && resource.data.ownerId == request.auth.uid
-                    && request.resource.data.ownerId == resource.data.ownerId);
+                    && request.resource.data.ownerId == resource.data.ownerId;
 
       allow delete: if isPlatformAdmin();
 

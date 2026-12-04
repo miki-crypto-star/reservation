@@ -207,15 +207,19 @@ async function renderDashboard() {
         <p id="createError" class="error"></p>
       </div>` : ""}
       <div class="facility-list">
-        ${facilities.length ? facilities.map(facility => `
-          <article class="facility-card">
+        ${facilities.length ? facilities.map(facility => {
+          const canManage = facility.ownerId === currentUser.uid;
+          return `<article class="facility-card">
             <div class="split">
               <h3>${escapeHtml(facility.name)}</h3>
               <span class="status-pill ${facility.published ? "live" : ""}">${facility.published ? "公開中" : "非公開"}</span>
             </div>
             <p class="muted small">基本料金 ${yen(facility.basePrice)}／泊・上限${facility.maxGuests || 1}名${currentIsPlatformAdmin ? `／契約者UID：${escapeHtml(facility.ownerId)}` : ""}</p>
-            <a class="btn" href="?manage=${encodeURIComponent(facility.id)}">管理画面を開く</a>
-          </article>`).join("") : `<p class="muted">まだ施設がありません。「施設を追加」から最初の施設を登録してください。</p>`}
+            ${canManage
+              ? `<a class="btn" href="?manage=${encodeURIComponent(facility.id)}">管理画面を開く</a>`
+              : `<span class="muted small">契約先の施設です。予約情報と個人情報は契約事業者だけが確認できます。</span>`}
+          </article>`;
+        }).join("") : `<p class="muted">まだ施設がありません。「施設を追加」から最初の施設を登録してください。</p>`}
       </div>
     </section>
     <section class="panel">
@@ -352,8 +356,8 @@ async function renderFacilityManager(facilityId) {
   setOperatorHeader();
   const facilityRef = doc(db, "facilities", facilityId);
   const facilitySnap = await getDoc(facilityRef);
-  if (!facilitySnap.exists() || (!currentIsPlatformAdmin && facilitySnap.data().ownerId !== currentUser.uid)) {
-    app.innerHTML = `<section class="panel"><h1>施設が見つかりません</h1><a href="./">管理画面へ戻る</a></section>`;
+  if (!facilitySnap.exists() || facilitySnap.data().ownerId !== currentUser.uid) {
+    app.innerHTML = `<section class="panel"><h1>この施設は管理できません</h1><p class="muted">予約情報と個人情報は、契約事業者だけが確認できます。</p><a href="./">管理画面へ戻る</a></section>`;
     return;
   }
   const facility = { id: facilitySnap.id, ...facilitySnap.data() };
