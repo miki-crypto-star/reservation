@@ -380,7 +380,15 @@ async function renderFacilityManager(facilityId) {
       <div id="bookingList" class="muted">読み込み中です…</div>
       <button class="btn secondary hidden" id="toggleHandledBookings" type="button"></button>
       <div id="handledBookingsBox" class="hidden" style="margin-top:16px">
-        <h3>対応済み履歴</h3>
+        <div class="toolbar">
+          <h3>対応済み履歴</h3>
+          <label style="display:flex;align-items:center;gap:7px;margin:0"><input id="selectAllHandled" type="checkbox" style="width:auto"> 表示中を全選択</label>
+        </div>
+        <div class="button-row">
+          <button class="btn secondary small-btn" id="printSelectedBookings" type="button">選択分を一括印刷</button>
+          <button class="btn secondary small-btn" id="exportSelectedBookings" type="button">選択分をCSV保存</button>
+          <button class="btn danger small-btn" id="deleteSelectedBookings" type="button">選択分を一括削除</button>
+        </div>
         <div id="handledBookingList"></div>
       </div>
     </section>
@@ -586,13 +594,12 @@ async function loadBookings(facility) {
     const booking = item.data();
     const canDeleteHistory = booking.status === "declined" || (booking.status === "confirmed" && booking.checkOut <= todayString());
     return `<article class="booking">
-      <div class="split"><strong>${escapeHtml(booking.checkIn)}〜${escapeHtml(booking.checkOut)}・${booking.guests}名</strong><span class="status-pill">${statusLabels[booking.status] || escapeHtml(booking.status)}</span></div>
+      <div class="split"><strong>${escapeHtml(booking.checkIn)}〜${escapeHtml(booking.checkOut)}・${booking.guests}名</strong><div style="display:flex;align-items:center;gap:10px">${booking.status !== "pending" ? `<label style="display:flex;align-items:center;gap:6px;margin:0"><input class="handled-booking-select" type="checkbox" data-booking-id="${item.id}" style="width:auto"> 選択</label>` : ""}<span class="status-pill">${statusLabels[booking.status] || escapeHtml(booking.status)}</span></div></div>
       <p>代表者：${escapeHtml(booking.name)}　連絡先：${escapeHtml(booking.contact)}</p>
       <p class="muted small">料金目安：${yen(booking.total)}／受付番号：${escapeHtml(item.id)}</p>
       <div class="button-row">
-        <button class="btn secondary small-btn" data-print-booking="${item.id}">印刷</button>
+        ${booking.status === "pending" ? `<button class="btn secondary small-btn" data-print-booking="${item.id}">印刷</button>` : ""}
         ${booking.status === "pending" ? `<button class="btn small-btn" data-booking="${item.id}" data-action="confirmed">予約確定</button><button class="btn danger small-btn" data-booking="${item.id}" data-action="declined">却下・仮押さえ解除</button>` : ""}
-        ${canDeleteHistory ? `<button class="btn danger small-btn" data-delete-booking="${item.id}">履歴を削除</button>` : ""}
       </div>
       ${booking.status === "confirmed" && !canDeleteHistory ? `<p class="muted small">確定予約はチェックアウト後に削除できます。</p>` : ""}
     </article>`;
@@ -619,6 +626,34 @@ async function loadBookings(facility) {
         ? `対応済み履歴を閉じる（${handledBookings.length}件）`
         : `対応済み履歴を開く（${handledBookings.length}件）`;
     };
+    const selectedItems = () => handledBookings.filter(item =>
+      handledHost.querySelector(`.handled-booking-select[data-booking-id="${item.id}"]`)?.checked
+    );
+    const selectAll = document.querySelector("#selectAllHandled");
+    selectAll.checked = false;
+    selectAll.onchange = () => {
+      handledHost.querySelectorAll(".handled-booking-select").forEach(input => { input.checked = selectAll.checked; });
+    };
+    document.querySelector("#printSelectedBookings").onclick = () => {
+      const selected = selectedItems();
+      if (!selected.length) return showToast("印刷する履歴を選択してください。");
+      printBookings(facility, selected.map(item => ({ id: item.id, booking: item.data() })));
+    };
+    document.querySelector("#exportSelectedBookings").onclick = () => {
+      const selected = selectedItems();
+      if (!selected.length) return showToast("CSV保存する履歴を選択してください。");
+      exportBookingsCsv(facility, selected.map(item => ({ id: item.id, booking: item.data() })));
+    };
+    document.querySelector("#deleteSelectedBookings").onclick = async () => {
+      const selected = selectedItems();
+      if (!selected.length) return showToast("削除する履歴を選択してください。");
+      try {
+        await deleteBookingHistories(facility.id, selected.map(item => ({ id: item.id, booking: item.data() })));
+        await Promise.all([loadBookings(facility), loadOwnerCalendar(facility.id, new Date())]);
+      } catch (error) {
+        showToast(readableError(error));
+      }
+    };
   }
 
   if (snapshot.empty) {
@@ -640,28 +675,22 @@ async function loadBookings(facility) {
     };
   });
 
-  handledHost.querySelectorAll("button[data-delete-booking]").forEach(button => {
-    button.onclick = async () => {
-      try {
-        await deleteBookingHistory(facility.id, button.dataset.deleteBooking);
-        await Promise.all([loadBookings(facility), loadOwnerCalendar(facility.id, new Date())]);
-      } catch (error) {
-        showToast(readableError(error));
-      }
-    };
-  });
 }
 
 function printBooking(facility, bookingId, booking) {
+  printBookings(facility, [{ id: bookingId, booking }]);
+}
+
+function printBookings(facility, entries) {
   const printWindow = window.open("", "_blank", "width=760,height=720");
   if (!printWindow) {
     showToast("印刷画面を開けませんでした。ポップアップを許可してください。");
     return;
   }
-  printWindow.document.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>予約記録</title><style>body{font-family:sans-serif;padding:32px;color:#182827}h1{font-size:24px;border-bottom:2px solid #245d5c;padding-bottom:12px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;padding:10px;text-align:left}th{width:28%;background:#f1f6f5}.note{margin-top:24px;color:#566}</style></head><body>
+  const records = entries.map(({ id, booking }) => `<section class="record">
     <h1>${escapeHtml(facility.name)}　予約記録</h1>
     <table>
-      <tr><th>受付番号</th><td>${escapeHtml(bookingId)}</td></tr>
+      <tr><th>受付番号</th><td>${escapeHtml(id)}</td></tr>
       <tr><th>状態</th><td>${escapeHtml(statusLabels[booking.status] || booking.status)}</td></tr>
       <tr><th>チェックイン</th><td>${escapeHtml(booking.checkIn)}</td></tr>
       <tr><th>チェックアウト</th><td>${escapeHtml(booking.checkOut)}</td></tr>
@@ -670,21 +699,40 @@ function printBooking(facility, bookingId, booking) {
       <tr><th>代表者名</th><td>${escapeHtml(booking.name)}</td></tr>
       <tr><th>連絡先</th><td>${escapeHtml(booking.contact)}</td></tr>
     </table>
+  </section>`).join("");
+  printWindow.document.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>予約記録</title><style>body{font-family:sans-serif;padding:32px;color:#182827}h1{font-size:24px;border-bottom:2px solid #245d5c;padding-bottom:12px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;padding:10px;text-align:left}th{width:28%;background:#f1f6f5}.record{page-break-after:always}.record:last-of-type{page-break-after:auto}.note{margin-top:24px;color:#566}</style></head><body>
+    ${records}
     <p class="note">この書類には個人情報が含まれます。保管・廃棄には十分注意してください。</p>
     <script>window.onload=()=>window.print();<\/script>
   </body></html>`);
   printWindow.document.close();
 }
 
-async function deleteBookingHistory(facilityId, bookingId) {
-  const bookingRef = doc(db, "facilities", facilityId, "bookings", bookingId);
-  const bookingSnap = await getDoc(bookingRef);
-  if (!bookingSnap.exists()) return;
-  const booking = bookingSnap.data();
-  if (booking.status === "pending") throw new Error("未対応の予約は削除できません。先に確定または却下してください。");
-  if (booking.status === "confirmed" && booking.checkOut > todayString()) throw new Error("確定予約はチェックアウト後に削除できます。");
-  if (!window.confirm("この予約履歴を削除します。名前と連絡先も削除され、元に戻せません。よろしいですか？")) return;
+function exportBookingsCsv(facility, entries) {
+  const csvValue = input => `"${String(input ?? "").replaceAll('"', '""')}"`;
+  const rows = [["受付番号", "状態", "チェックイン", "チェックアウト", "宿泊人数", "料金目安", "代表者名", "連絡先"]];
+  entries.forEach(({ id, booking }) => rows.push([
+    id,
+    statusLabels[booking.status] || booking.status,
+    booking.checkIn,
+    booking.checkOut,
+    booking.guests,
+    booking.total,
+    booking.name,
+    booking.contact
+  ]));
+  const csv = `\uFEFF${rows.map(row => row.map(csvValue).join(",")).join("\r\n")}`;
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${facility.name.replace(/[\\/:*?"<>|]/g, "_")}_予約履歴_${todayString()}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast("CSVを保存しました。");
+}
 
+async function deleteBookingDocument(facilityId, bookingId, booking) {
+  const bookingRef = doc(db, "facilities", facilityId, "bookings", bookingId);
   const calendarRefs = (booking.dates || []).map(day => doc(db, "facilities", facilityId, "calendar", day));
   const calendarSnaps = await Promise.all(calendarRefs.map(ref => getDoc(ref)));
   const batch = writeBatch(db);
@@ -693,7 +741,16 @@ async function deleteBookingHistory(facilityId, bookingId) {
     if (calendarSnaps[index].exists() && calendarSnaps[index].data().bookingId === bookingId) batch.delete(ref);
   });
   await batch.commit();
-  showToast("予約履歴を削除しました。");
+}
+
+async function deleteBookingHistories(facilityId, entries) {
+  if (entries.some(({ booking }) => booking.status === "pending")) throw new Error("未対応の予約は削除できません。");
+  if (entries.some(({ booking }) => booking.status === "confirmed" && booking.checkOut > todayString())) {
+    throw new Error("チェックアウト前の確定予約が含まれているため削除できません。");
+  }
+  if (!window.confirm(`選択した${entries.length}件の予約履歴を削除します。名前と連絡先も削除され、元に戻せません。よろしいですか？`)) return;
+  for (const { id, booking } of entries) await deleteBookingDocument(facilityId, id, booking);
+  showToast(`${entries.length}件の予約履歴を削除しました。`);
 }
 
 async function updateBookingStatus(facilityId, bookingId, nextStatus) {
