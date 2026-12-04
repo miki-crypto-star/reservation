@@ -48,6 +48,7 @@ const statusLabels = {
 };
 
 let currentUser = null;
+let currentIsPlatformAdmin = false;
 let toastTimer;
 
 function escapeHtml(value) {
@@ -178,8 +179,10 @@ function renderLogin() {
 
 async function renderDashboard() {
   setOperatorHeader();
-  const facilityQuery = query(collection(db, "facilities"), where("ownerId", "==", currentUser.uid));
-  const snapshot = await getDocs(facilityQuery);
+  const facilitySource = currentIsPlatformAdmin
+    ? collection(db, "facilities")
+    : query(collection(db, "facilities"), where("ownerId", "==", currentUser.uid));
+  const snapshot = await getDocs(facilitySource);
   const facilities = snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
 
   app.innerHTML = `
@@ -191,17 +194,18 @@ async function renderDashboard() {
     <section class="panel">
       <div class="toolbar">
         <div><h2>登録施設</h2><span class="muted small">${facilities.length}件</span></div>
-        <button class="btn" id="showCreateFacility">施設を追加</button>
+        ${currentIsPlatformAdmin ? `<button class="btn" id="showCreateFacility">契約施設を追加</button>` : ""}
       </div>
-      <div id="createFacilityBox" class="hidden">
+      ${currentIsPlatformAdmin ? `<div id="createFacilityBox" class="hidden">
         <h3>新しい施設</h3>
-        <div class="grid">
+        <div class="grid three">
           <div class="field"><label for="newFacilityName">施設名</label><input id="newFacilityName" maxlength="80"></div>
           <div class="field"><label for="newBasePrice">基本料金（1泊）</label><input id="newBasePrice" type="number" min="0" value="40000"></div>
+          <div class="field"><label for="newFacilityOwner">契約事業者のユーザーUID</label><input id="newFacilityOwner" value="${escapeHtml(currentUser.uid)}"><span class="muted small">自分用なら変更不要。他事業者にはFirebaseのUIDを入力します。</span></div>
         </div>
         <div class="button-row"><button class="btn" id="createFacility">登録する</button><button class="btn secondary" id="cancelCreate">キャンセル</button></div>
         <p id="createError" class="error"></p>
-      </div>
+      </div>` : ""}
       <div class="facility-list">
         ${facilities.length ? facilities.map(facility => `
           <article class="facility-card">
@@ -209,7 +213,7 @@ async function renderDashboard() {
               <h3>${escapeHtml(facility.name)}</h3>
               <span class="status-pill ${facility.published ? "live" : ""}">${facility.published ? "公開中" : "非公開"}</span>
             </div>
-            <p class="muted small">基本料金 ${yen(facility.basePrice)}／泊・上限${facility.maxGuests || 1}名</p>
+            <p class="muted small">基本料金 ${yen(facility.basePrice)}／泊・上限${facility.maxGuests || 1}名${currentIsPlatformAdmin ? `／契約者UID：${escapeHtml(facility.ownerId)}` : ""}</p>
             <a class="btn" href="?manage=${encodeURIComponent(facility.id)}">管理画面を開く</a>
           </article>`).join("") : `<p class="muted">まだ施設がありません。「施設を追加」から最初の施設を登録してください。</p>`}
       </div>
@@ -229,10 +233,12 @@ async function renderDashboard() {
       </div>
     </section>`;
 
-  const createBox = document.querySelector("#createFacilityBox");
-  document.querySelector("#showCreateFacility").onclick = () => createBox.classList.remove("hidden");
-  document.querySelector("#cancelCreate").onclick = () => createBox.classList.add("hidden");
-  document.querySelector("#createFacility").onclick = createFacility;
+  if (currentIsPlatformAdmin) {
+    const createBox = document.querySelector("#createFacilityBox");
+    document.querySelector("#showCreateFacility").onclick = () => createBox.classList.remove("hidden");
+    document.querySelector("#cancelCreate").onclick = () => createBox.classList.add("hidden");
+    document.querySelector("#createFacility").onclick = createFacility;
+  }
   document.querySelector("#showPasswordChange").onclick = () => document.querySelector("#passwordBox").classList.toggle("hidden");
   document.querySelector("#changePassword").onclick = changeOperatorPassword;
 }
@@ -246,7 +252,7 @@ async function createFacility() {
     if (!name) throw new Error("施設名を入力してください。");
     if (!Number.isInteger(basePrice) || basePrice < 0) throw new Error("基本料金を正しく入力してください。");
     const ref = await addDoc(collection(db, "facilities"), {
-      ownerId: currentUser.uid,
+      ownerId: value("newFacilityOwner"),
       name,
       basePrice,
       includedGuests: 4,
@@ -308,7 +314,7 @@ async function renderFacilityManager(facilityId) {
   setOperatorHeader();
   const facilityRef = doc(db, "facilities", facilityId);
   const facilitySnap = await getDoc(facilityRef);
-  if (!facilitySnap.exists() || facilitySnap.data().ownerId !== currentUser.uid) {
+  if (!facilitySnap.exists() || (!currentIsPlatformAdmin && facilitySnap.data().ownerId !== currentUser.uid)) {
     app.innerHTML = `<section class="panel"><h1>施設が見つかりません</h1><a href="./">管理画面へ戻る</a></section>`;
     return;
   }
@@ -664,6 +670,7 @@ async function start() {
     return;
   }
   currentUser = user;
+  currentIsPlatformAdmin = user.email === "miki@reservation.invalid";
   if (manageFacilityId) await renderFacilityManager(manageFacilityId);
   else await renderDashboard();
 }

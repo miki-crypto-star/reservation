@@ -11,10 +11,16 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
-    function isOwner(facilityId) {
+    function isPlatformAdmin() {
       return operatorSignedIn()
+        && request.auth.token.email == 'miki@reservation.invalid';
+    }
+
+    function isOwner(facilityId) {
+      return isPlatformAdmin()
+        || (operatorSignedIn()
         && get(/databases/$(database)/documents/facilities/$(facilityId)).data.ownerId
-           == request.auth.uid;
+           == request.auth.uid);
     }
 
     function isPublic(facilityId) {
@@ -23,19 +29,20 @@ service cloud.firestore {
     }
 
     match /facilities/{facilityId} {
-      allow create: if operatorSignedIn()
-                    && request.resource.data.ownerId == request.auth.uid;
+      allow create: if isPlatformAdmin()
+                    && request.resource.data.ownerId is string;
 
       allow read: if resource.data.published == true
+                  || isPlatformAdmin()
                   || (operatorSignedIn()
                   && resource.data.ownerId == request.auth.uid);
 
-      allow update: if operatorSignedIn()
+      allow update: if isPlatformAdmin()
+                    || (operatorSignedIn()
                     && resource.data.ownerId == request.auth.uid
-                    && request.resource.data.ownerId == resource.data.ownerId;
+                    && request.resource.data.ownerId == resource.data.ownerId);
 
-      allow delete: if operatorSignedIn()
-                    && resource.data.ownerId == request.auth.uid;
+      allow delete: if isPlatformAdmin();
 
       match /bookings/{bookingId} {
         allow read: if isOwner(facilityId);
