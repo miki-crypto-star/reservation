@@ -43,6 +43,7 @@ const manageFacilityId = params.get("manage");
 const statusLabels = {
   pending: "仮予約",
   confirmed: "予約確定",
+  declined: "却下",
   blocked: "休業",
   external: "外部予約"
 };
@@ -371,15 +372,16 @@ async function renderFacilityManager(facilityId) {
         <a class="btn secondary" href="./">施設一覧へ戻る</a>
       </div>
     </section>
-    <section class="panel">
-      <h2>料金・受付設定</h2>
-      ${facilitySettingsForm(facility)}
-    </section>
-    <section class="panel">
-      <h2>予約ページのURL・QRコード</h2>
-      <div class="split" style="align-items:flex-start">
-        <div style="flex:1;min-width:240px"><div class="url-box" id="publicUrl">${escapeHtml(publicUrl)}</div><div class="button-row"><button class="btn secondary" id="copyUrl">URLをコピー</button><a class="btn secondary" href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener">予約ページを確認</a></div></div>
-        <div id="qrCode" class="qr-wrap"></div>
+    <section class="panel" id="bookingPanel">
+      <div class="toolbar">
+        <h2>予約リクエスト</h2>
+        <span id="pendingBookingCount" class="status-pill hidden" style="background:var(--pending);color:#4b3500;font-weight:800"></span>
+      </div>
+      <div id="bookingList" class="muted">読み込み中です…</div>
+      <button class="btn secondary hidden" id="toggleHandledBookings" type="button"></button>
+      <div id="handledBookingsBox" class="hidden" style="margin-top:16px">
+        <h3>対応済み履歴</h3>
+        <div id="handledBookingList"></div>
       </div>
     </section>
     <section class="panel">
@@ -398,10 +400,30 @@ async function renderFacilityManager(facilityId) {
       <p id="calendarError" class="error"></p>
     </section>
     <section class="panel">
-      <h2>予約リクエスト</h2>
-      <div id="bookingList" class="muted">読み込み中です…</div>
-    </section>`;
+      <h2>予約ページのURL・QRコード</h2>
+      <div class="split" style="align-items:flex-start">
+        <div style="flex:1;min-width:240px"><div class="url-box" id="publicUrl">${escapeHtml(publicUrl)}</div><div class="button-row"><button class="btn secondary" id="copyUrl">URLをコピー</button><a class="btn secondary" href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener">予約ページを確認</a></div></div>
+        <div id="qrCode" class="qr-wrap"></div>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="toolbar">
+        <div><h2>料金・受付設定</h2><p class="muted small">料金、人数、割引、公開状態を変更します。</p></div>
+        <button class="btn secondary" id="toggleFacilitySettings" type="button">設定を開く</button>
+      </div>
+      <div id="facilitySettingsBox" class="hidden">
+        ${facilitySettingsForm(facility)}
+      </div>
+    </section>
+    `;
 
+  const settingsBox = document.querySelector("#facilitySettingsBox");
+  const settingsToggle = document.querySelector("#toggleFacilitySettings");
+  settingsToggle.onclick = () => {
+    const opening = settingsBox.classList.contains("hidden");
+    settingsBox.classList.toggle("hidden");
+    settingsToggle.textContent = opening ? "設定を閉じる" : "設定を開く";
+  };
   document.querySelector("#saveFacility").onclick = () => saveFacilitySettings(facilityRef);
   bindSpecialDateControls();
   document.querySelector("#copyUrl").onclick = async () => {
@@ -545,21 +567,64 @@ async function saveBlockedDates(facilityId, release) {
 
 async function loadBookings(facility) {
   const host = document.querySelector("#bookingList");
+  const handledHost = document.querySelector("#handledBookingList");
+  const handledBox = document.querySelector("#handledBookingsBox");
+  const handledToggle = document.querySelector("#toggleHandledBookings");
+  const countBadge = document.querySelector("#pendingBookingCount");
   const bookingQuery = query(collection(db, "facilities", facility.id, "bookings"), orderBy("createdAt", "desc"), limit(100));
   const snapshot = await getDocs(bookingQuery);
-  if (snapshot.empty) {
-    host.innerHTML = `<p class="muted">予約リクエストはまだありません。</p>`;
-    return;
+  const pendingBookings = snapshot.docs.filter(item => item.data().status === "pending");
+  const handledBookings = snapshot.docs.filter(item => item.data().status !== "pending");
+  const pendingCount = pendingBookings.length;
+  if (pendingCount > 0) {
+    countBadge.textContent = `未対応 ${pendingCount}件`;
+    countBadge.classList.remove("hidden");
+  } else {
+    countBadge.classList.add("hidden");
   }
-  host.innerHTML = snapshot.docs.map(item => {
+  const bookingMarkup = item => {
     const booking = item.data();
+    const canDeleteHistory = booking.status === "declined" || (booking.status === "confirmed" && booking.checkOut <= todayString());
     return `<article class="booking">
       <div class="split"><strong>${escapeHtml(booking.checkIn)}〜${escapeHtml(booking.checkOut)}・${booking.guests}名</strong><span class="status-pill">${statusLabels[booking.status] || escapeHtml(booking.status)}</span></div>
       <p>代表者：${escapeHtml(booking.name)}　連絡先：${escapeHtml(booking.contact)}</p>
       <p class="muted small">料金目安：${yen(booking.total)}／受付番号：${escapeHtml(item.id)}</p>
-      ${booking.status === "pending" ? `<div class="button-row"><button class="btn small-btn" data-booking="${item.id}" data-action="confirmed">予約確定</button><button class="btn danger small-btn" data-booking="${item.id}" data-action="declined">却下・仮押さえ解除</button></div>` : ""}
+      <div class="button-row">
+        <button class="btn secondary small-btn" data-print-booking="${item.id}">印刷</button>
+        ${booking.status === "pending" ? `<button class="btn small-btn" data-booking="${item.id}" data-action="confirmed">予約確定</button><button class="btn danger small-btn" data-booking="${item.id}" data-action="declined">却下・仮押さえ解除</button>` : ""}
+        ${canDeleteHistory ? `<button class="btn danger small-btn" data-delete-booking="${item.id}">履歴を削除</button>` : ""}
+      </div>
+      ${booking.status === "confirmed" && !canDeleteHistory ? `<p class="muted small">確定予約はチェックアウト後に削除できます。</p>` : ""}
     </article>`;
-  }).join("");
+  };
+
+  if (!pendingBookings.length) {
+    host.innerHTML = `<p class="muted">未対応の予約リクエストはありません。</p>`;
+  } else {
+    host.innerHTML = pendingBookings.map(bookingMarkup).join("");
+  }
+
+  if (!handledBookings.length) {
+    handledToggle.classList.add("hidden");
+    handledBox.classList.add("hidden");
+  } else {
+    handledHost.innerHTML = handledBookings.map(bookingMarkup).join("");
+    handledToggle.textContent = `対応済み履歴を開く（${handledBookings.length}件）`;
+    handledToggle.classList.remove("hidden");
+    handledBox.classList.add("hidden");
+    handledToggle.onclick = () => {
+      const opening = handledBox.classList.contains("hidden");
+      handledBox.classList.toggle("hidden");
+      handledToggle.textContent = opening
+        ? `対応済み履歴を閉じる（${handledBookings.length}件）`
+        : `対応済み履歴を開く（${handledBookings.length}件）`;
+    };
+  }
+
+  if (snapshot.empty) {
+    host.innerHTML = `<p class="muted">予約リクエストはまだありません。</p>`;
+    return;
+  }
 
   host.querySelectorAll("button[data-booking]").forEach(button => {
     button.onclick = async () => {
@@ -567,6 +632,68 @@ async function loadBookings(facility) {
       await Promise.all([loadBookings(facility), loadOwnerCalendar(facility.id, new Date())]);
     };
   });
+
+  document.querySelectorAll("button[data-print-booking]").forEach(button => {
+    button.onclick = () => {
+      const item = snapshot.docs.find(docItem => docItem.id === button.dataset.printBooking);
+      if (item) printBooking(facility, item.id, item.data());
+    };
+  });
+
+  handledHost.querySelectorAll("button[data-delete-booking]").forEach(button => {
+    button.onclick = async () => {
+      try {
+        await deleteBookingHistory(facility.id, button.dataset.deleteBooking);
+        await Promise.all([loadBookings(facility), loadOwnerCalendar(facility.id, new Date())]);
+      } catch (error) {
+        showToast(readableError(error));
+      }
+    };
+  });
+}
+
+function printBooking(facility, bookingId, booking) {
+  const printWindow = window.open("", "_blank", "width=760,height=720");
+  if (!printWindow) {
+    showToast("印刷画面を開けませんでした。ポップアップを許可してください。");
+    return;
+  }
+  printWindow.document.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>予約記録</title><style>body{font-family:sans-serif;padding:32px;color:#182827}h1{font-size:24px;border-bottom:2px solid #245d5c;padding-bottom:12px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;padding:10px;text-align:left}th{width:28%;background:#f1f6f5}.note{margin-top:24px;color:#566}</style></head><body>
+    <h1>${escapeHtml(facility.name)}　予約記録</h1>
+    <table>
+      <tr><th>受付番号</th><td>${escapeHtml(bookingId)}</td></tr>
+      <tr><th>状態</th><td>${escapeHtml(statusLabels[booking.status] || booking.status)}</td></tr>
+      <tr><th>チェックイン</th><td>${escapeHtml(booking.checkIn)}</td></tr>
+      <tr><th>チェックアウト</th><td>${escapeHtml(booking.checkOut)}</td></tr>
+      <tr><th>宿泊人数</th><td>${Number(booking.guests) || 0}名</td></tr>
+      <tr><th>料金目安</th><td>${yen(booking.total)}</td></tr>
+      <tr><th>代表者名</th><td>${escapeHtml(booking.name)}</td></tr>
+      <tr><th>連絡先</th><td>${escapeHtml(booking.contact)}</td></tr>
+    </table>
+    <p class="note">この書類には個人情報が含まれます。保管・廃棄には十分注意してください。</p>
+    <script>window.onload=()=>window.print();<\/script>
+  </body></html>`);
+  printWindow.document.close();
+}
+
+async function deleteBookingHistory(facilityId, bookingId) {
+  const bookingRef = doc(db, "facilities", facilityId, "bookings", bookingId);
+  const bookingSnap = await getDoc(bookingRef);
+  if (!bookingSnap.exists()) return;
+  const booking = bookingSnap.data();
+  if (booking.status === "pending") throw new Error("未対応の予約は削除できません。先に確定または却下してください。");
+  if (booking.status === "confirmed" && booking.checkOut > todayString()) throw new Error("確定予約はチェックアウト後に削除できます。");
+  if (!window.confirm("この予約履歴を削除します。名前と連絡先も削除され、元に戻せません。よろしいですか？")) return;
+
+  const calendarRefs = (booking.dates || []).map(day => doc(db, "facilities", facilityId, "calendar", day));
+  const calendarSnaps = await Promise.all(calendarRefs.map(ref => getDoc(ref)));
+  const batch = writeBatch(db);
+  batch.delete(bookingRef);
+  calendarRefs.forEach((ref, index) => {
+    if (calendarSnaps[index].exists() && calendarSnaps[index].data().bookingId === bookingId) batch.delete(ref);
+  });
+  await batch.commit();
+  showToast("予約履歴を削除しました。");
 }
 
 async function updateBookingStatus(facilityId, bookingId, nextStatus) {
