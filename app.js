@@ -538,6 +538,35 @@ function renderMonthCalendar(monthDate, calendarMap) {
   return `<div class="calendar-head"><span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span></div><div class="calendar-grid">${cells.join("")}</div>`;
 }
 
+function renderPublicMonthCalendar(monthDate, calendarMap, checkIn = "", checkOut = "") {
+  const year = monthDate.getUTCFullYear();
+  const month = monthDate.getUTCMonth();
+  const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const cells = Array(firstWeekday).fill('<div class="day outside" aria-hidden="true"></div>');
+  for (let day = 1; day <= lastDay; day += 1) {
+    const dateString = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const status = calendarMap.get(dateString)?.status;
+    const isPast = dateString < todayString();
+    const selectionClass = dateString === checkIn
+      ? "selection-start"
+      : dateString === checkOut
+        ? "selection-end"
+        : checkIn && checkOut && dateString > checkIn && dateString < checkOut
+          ? "selection-range"
+          : "";
+    const classes = ["day", status || "", isPast ? "past" : "", dateString === todayString() ? "today" : "", selectionClass]
+      .filter(Boolean).join(" ");
+    const label = selectionClass === "selection-start"
+      ? "チェックイン"
+      : selectionClass === "selection-end"
+        ? "チェックアウト"
+        : status ? statusLabels[status] : "空室";
+    cells.push(`<button type="button" class="${classes}" data-date="${dateString}" ${isPast ? "disabled" : ""}><span class="date">${day}</span><span class="day-status">${label}</span></button>`);
+  }
+  return `<div class="calendar-head"><span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span></div><div class="calendar-grid">${cells.join("")}</div>`;
+}
+
 async function loadOwnerCalendar(facilityId, monthDate) {
   document.querySelector("#calendarTitle").textContent = `${monthDate.getUTCFullYear()}年${monthDate.getUTCMonth() + 1}月`;
   const calendarMap = await calendarMapForMonth(facilityId, monthDate);
@@ -861,7 +890,7 @@ async function renderPublicFacility(facilityId) {
     <section class="panel">
       <div class="toolbar"><h2>空室カレンダー</h2><div class="button-row"><button class="btn secondary small-btn" id="publicPreviousMonth">前月</button><strong id="publicCalendarTitle"></strong><button class="btn secondary small-btn" id="publicNextMonth">翌月</button></div></div>
       <div id="publicCalendar"></div>
-      <p class="muted small">「空室」と表示されている日を選べます。外部予約サイトの状況により、リクエスト後にお断りする場合があります。</p>
+      <p class="muted small">空室日を2回タップして、チェックイン日とチェックアウト日を選びます。外部予約サイトの状況により、リクエスト後にお断りする場合があります。</p>
     </section>
     <section class="panel">
       <h2>料金を確認する</h2>
@@ -887,10 +916,58 @@ async function renderPublicFacility(facilityId) {
 
   const refreshPublicCalendar = async () => {
     document.querySelector("#publicCalendarTitle").textContent = `${publicMonth.getUTCFullYear()}年${publicMonth.getUTCMonth() + 1}月`;
-    document.querySelector("#publicCalendar").innerHTML = renderMonthCalendar(publicMonth, await calendarMapForMonth(facility.id, publicMonth));
+    const calendarMap = await calendarMapForMonth(facility.id, publicMonth);
+    document.querySelector("#publicCalendar").innerHTML = renderPublicMonthCalendar(publicMonth, calendarMap, value("checkIn"), value("checkOut"));
   };
   document.querySelector("#publicPreviousMonth").onclick = async () => { publicMonth.setUTCMonth(publicMonth.getUTCMonth() - 1); await refreshPublicCalendar(); };
   document.querySelector("#publicNextMonth").onclick = async () => { publicMonth.setUTCMonth(publicMonth.getUTCMonth() + 1); await refreshPublicCalendar(); };
+  document.querySelector("#publicCalendar").onclick = async event => {
+    const dayCell = event.target.closest("[data-date]");
+    if (!dayCell || dayCell.disabled) return;
+    const selectedDate = dayCell.dataset.date;
+    const checkInInput = document.querySelector("#checkIn");
+    const checkOutInput = document.querySelector("#checkOut");
+    const errorBox = document.querySelector("#publicError");
+    errorBox.textContent = "";
+    try {
+      if (!checkInInput.value || checkOutInput.value) {
+        const selectedDay = await getDoc(doc(db, "facilities", facility.id, "calendar", selectedDate));
+        if (selectedDay.exists()) throw new Error("チェックイン日は空室の日を選んでください。");
+        checkInInput.value = selectedDate;
+        checkOutInput.value = "";
+        checkOutInput.min = addDays(selectedDate, 1);
+        calculated = null;
+        document.querySelector("#priceResult").classList.add("hidden");
+        document.querySelector("#requestForm").classList.add("hidden");
+        showToast("次にチェックアウト日を選んでください。");
+      } else if (selectedDate <= checkInInput.value) {
+        const selectedDay = await getDoc(doc(db, "facilities", facility.id, "calendar", selectedDate));
+        if (selectedDay.exists()) throw new Error("チェックイン日は空室の日を選んでください。");
+        checkInInput.value = selectedDate;
+        checkOutInput.value = "";
+        checkOutInput.min = addDays(selectedDate, 1);
+        showToast("チェックイン日を選び直しました。");
+      } else {
+        const dates = stayDates(checkInInput.value, selectedDate);
+        if (!dates.length || dates.length > 30) throw new Error("宿泊期間は最大30泊です。");
+        const dateSnaps = await Promise.all(dates.map(day => getDoc(doc(db, "facilities", facility.id, "calendar", day))));
+        const unavailable = dateSnaps.find(item => item.exists());
+        if (unavailable) throw new Error(`${unavailable.id}は予約できません。別の日程を選んでください。`);
+        checkOutInput.value = selectedDate;
+        showToast("チェックイン日とチェックアウト日を選択しました。");
+      }
+      await refreshPublicCalendar();
+    } catch (error) {
+      errorBox.textContent = readableError(error);
+    }
+  };
+  document.querySelector("#checkIn").onchange = async () => {
+    const checkIn = value("checkIn");
+    document.querySelector("#checkOut").min = checkIn ? addDays(checkIn, 1) : addDays(todayString(), 1);
+    if (value("checkOut") && value("checkOut") <= checkIn) document.querySelector("#checkOut").value = "";
+    await refreshPublicCalendar();
+  };
+  document.querySelector("#checkOut").onchange = refreshPublicCalendar;
   document.querySelector("#calculatePrice").onclick = async () => {
     const errorBox = document.querySelector("#publicError");
     errorBox.textContent = "";
