@@ -595,7 +595,7 @@ async function loadBookings(facility) {
     const canDeleteHistory = booking.status === "declined" || (booking.status === "confirmed" && booking.checkOut <= todayString());
     return `<article class="booking">
       <div class="split"><strong>${escapeHtml(booking.checkIn)}〜${escapeHtml(booking.checkOut)}・${booking.guests}名</strong><div style="display:flex;align-items:center;gap:10px">${booking.status !== "pending" ? `<label style="display:flex;align-items:center;gap:6px;margin:0"><input class="handled-booking-select" type="checkbox" data-booking-id="${item.id}" style="width:auto"> 選択</label>` : ""}<span class="status-pill">${statusLabels[booking.status] || escapeHtml(booking.status)}</span></div></div>
-      <p>代表者：${escapeHtml(booking.name)}　連絡先：${escapeHtml(booking.contact)}</p>
+      <p>代表者：${escapeHtml(booking.name)}<br>メール：${escapeHtml(booking.email || booking.contact || "未登録")}${booking.phone ? `<br>電話：${escapeHtml(booking.phone)}` : ""}</p>
       <p class="muted small">料金目安：${yen(booking.total)}／受付番号：${escapeHtml(item.id)}</p>
       <div class="button-row">
         ${booking.status === "pending" ? `<button class="btn secondary small-btn" data-print-booking="${item.id}">印刷</button>` : ""}
@@ -697,7 +697,8 @@ function printBookings(facility, entries) {
       <tr><th>宿泊人数</th><td>${Number(booking.guests) || 0}名</td></tr>
       <tr><th>料金目安</th><td>${yen(booking.total)}</td></tr>
       <tr><th>代表者名</th><td>${escapeHtml(booking.name)}</td></tr>
-      <tr><th>連絡先</th><td>${escapeHtml(booking.contact)}</td></tr>
+      <tr><th>メールアドレス</th><td>${escapeHtml(booking.email || booking.contact || "未登録")}</td></tr>
+      <tr><th>電話番号</th><td>${escapeHtml(booking.phone || "未登録")}</td></tr>
     </table>
   </section>`).join("");
   printWindow.document.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>予約記録</title><style>body{font-family:sans-serif;padding:32px;color:#182827}h1{font-size:24px;border-bottom:2px solid #245d5c;padding-bottom:12px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;padding:10px;text-align:left}th{width:28%;background:#f1f6f5}.record{page-break-after:always}.record:last-of-type{page-break-after:auto}.note{margin-top:24px;color:#566}</style></head><body>
@@ -710,7 +711,7 @@ function printBookings(facility, entries) {
 
 function exportBookingsCsv(facility, entries) {
   const csvValue = input => `"${String(input ?? "").replaceAll('"', '""')}"`;
-  const rows = [["受付番号", "状態", "チェックイン", "チェックアウト", "宿泊人数", "料金目安", "代表者名", "連絡先"]];
+  const rows = [["受付番号", "状態", "チェックイン", "チェックアウト", "宿泊人数", "料金目安", "代表者名", "メールアドレス", "電話番号"]];
   entries.forEach(({ id, booking }) => rows.push([
     id,
     statusLabels[booking.status] || booking.status,
@@ -719,7 +720,8 @@ function exportBookingsCsv(facility, entries) {
     booking.guests,
     booking.total,
     booking.name,
-    booking.contact
+    booking.email || booking.contact || "",
+    booking.phone || ""
   ]));
   const csv = `\uFEFF${rows.map(row => row.map(csvValue).join(",")).join("\r\n")}`;
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -873,10 +875,11 @@ async function renderPublicFacility(facilityId) {
       <div id="requestForm" class="hidden">
         <h3>予約リクエストを送る</h3>
         <div class="grid">
-          <div class="field"><label for="guestName">代表者名</label><input id="guestName" maxlength="80" autocomplete="name"></div>
-          <div class="field"><label for="guestContact">連絡先（メールアドレスまたは電話番号）</label><input id="guestContact" maxlength="120" autocomplete="email"></div>
+          <div class="field"><label for="guestName">代表者名 / Guest name</label><input id="guestName" maxlength="80" autocomplete="name"></div>
+          <div class="field"><label for="guestEmail">メールアドレス / Email（必須）</label><input id="guestEmail" type="email" maxlength="120" autocomplete="email" required></div>
+          <div class="field"><label for="guestPhone">電話番号 / Phone（任意）</label><input id="guestPhone" type="tel" maxlength="40" autocomplete="tel" placeholder="海外番号は国番号から入力 例：+1 555 123 4567"></div>
         </div>
-        <p class="muted small">入力する個人情報は名前と連絡先だけです。予約確認の連絡にのみ使用します。</p>
+        <p class="muted small">入力する個人情報は名前、メールアドレス、任意の電話番号だけです。予約確認の連絡にのみ使用します。</p>
         <button class="btn" id="submitRequest">予約リクエストを送信</button>
       </div>
       <p id="publicError" class="error"></p>
@@ -923,8 +926,10 @@ async function renderPublicFacility(facilityId) {
     try {
       if (!calculated) throw new Error("先に料金を計算してください。");
       const name = value("guestName");
-      const contact = value("guestContact");
-      if (!name || !contact) throw new Error("代表者名と連絡先を入力してください。");
+      const email = value("guestEmail");
+      const phone = value("guestPhone");
+      if (!name || !email) throw new Error("代表者名とメールアドレスを入力してください。");
+      if (!document.querySelector("#guestEmail").checkValidity()) throw new Error("メールアドレスを正しく入力してください。");
       if (!auth.currentUser) await signInAnonymously(auth);
       const bookingRef = doc(collection(db, "facilities", facility.id, "bookings"));
       await runTransaction(db, async transaction => {
@@ -938,7 +943,8 @@ async function renderPublicFacility(facilityId) {
         transaction.set(bookingRef, {
           requesterUid: auth.currentUser.uid,
           name,
-          contact,
+          email,
+          phone,
           checkIn: calculated.checkIn,
           checkOut: calculated.checkOut,
           dates: calculated.dates,

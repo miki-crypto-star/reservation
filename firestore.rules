@@ -48,7 +48,7 @@ service cloud.firestore {
         allow create: if signedIn()
                       && isPublic(facilityId)
                       && request.resource.data.keys().hasOnly([
-                        'requesterUid', 'name', 'contact', 'checkIn', 'checkOut',
+                        'requesterUid', 'name', 'email', 'phone', 'checkIn', 'checkOut',
                         'dates', 'guests', 'total', 'status', 'createdAt'
                       ])
                       && request.resource.data.requesterUid == request.auth.uid
@@ -56,9 +56,11 @@ service cloud.firestore {
                       && request.resource.data.name is string
                       && request.resource.data.name.size() > 0
                       && request.resource.data.name.size() <= 80
-                      && request.resource.data.contact is string
-                      && request.resource.data.contact.size() > 0
-                      && request.resource.data.contact.size() <= 120
+                      && request.resource.data.email is string
+                      && request.resource.data.email.size() > 3
+                      && request.resource.data.email.size() <= 120
+                      && request.resource.data.phone is string
+                      && request.resource.data.phone.size() <= 40
                       && request.resource.data.checkIn is string
                       && request.resource.data.checkOut is string
                       && request.resource.data.dates is list
